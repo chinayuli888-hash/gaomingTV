@@ -1,0 +1,68 @@
+name: Add the portrait guide to Gaoming TV 1.6.10
+
+on:
+  push:
+    branches: [codex/publish-1.6.10-portrait-guide]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gaoming-tv-v1.6.10-portrait-guide
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v1.6.10
+      GUIDE_PNG: release-assets/gaoming-tv-1.6.10-portrait-guide_2026-11-27.png
+    steps:
+      - name: Read the requested commit and verify the guide
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'chinayuli888-hash/gaomingTV'
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' '7ad1d7f42fec5ac4728b5cf1de19d29ff34dcb587a5cbc849f15d29a4ae76a9a' "$GUIDE_PNG" | sha256sum --check
+      - name: Upload the portrait PNG and embed it in release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG"
+          gh api "$release_api" > "$dir/before.json"
+          jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' "$dir/before.json" >/dev/null
+          name=$(basename "$GUIDE_PNG")
+          if ! jq -e --arg name "$name" '.assets | any(.name == $name)' "$dir/before.json" >/dev/null; then
+            gh release upload "$RELEASE_TAG" "$GUIDE_PNG" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$dir"
+          cmp "$GUIDE_PNG" "$dir/$name"
+          gh api "$release_api" > "$dir/current.json"
+          python3 - "$dir/current.json" "$dir/update.json" "$name" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          current, target, name = sys.argv[1:]
+          release = json.loads(Path(current).read_text())
+          body = release.get("body") or ""
+          asset = next(item for item in release["assets"] if item["name"] == name)
+          url = asset["browser_download_url"]
+          if url not in body:
+              marker = "## 图标和界面截图"
+              section = f"## 手机竖屏使用说明\n\n![高明 TV 1.6.10 手机竖屏使用说明（移动网络版）]({url})\n\n"
+              body = body.replace(marker, section + marker, 1) if marker in body else body + "\n\n" + section
+          Path(target).write_text(json.dumps({"body": body}, ensure_ascii=False), encoding="utf-8")
+          PY
+          release_id=$(jq -er '.id' "$dir/current.json")
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" --input "$dir/update.json" > "$dir/final.json"
+          jq -e --arg name "$name" '.body | contains($name)' "$dir/final.json" >/dev/null
+          jq -e --arg name "$name" '.assets | any(.name == $name and .size == 280120)' "$dir/final.json" >/dev/null
+          jq -r '.html_url' "$dir/final.json"
