@@ -1,0 +1,82 @@
+name: Add verified public channels to Gaoming TV 1.6.10
+
+on:
+  push:
+    branches: [codex/public-channels-2026-11-29]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gaoming-tv-v1.6.10-public-channel-supplement
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v1.6.10
+      SUPPLEMENT: playlists/gaoming-tv-public-channels_2026-11-29.m3u
+    steps:
+      - name: Read and check the verified programme list
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'chinayuli888-hash/gaomingTV'
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' '6397b8f10dfd9e0736d0aa476fb0373c5c111c5e663b6ed7707d5db4c5859f4b' "$SUPPLEMENT" | sha256sum --check
+          test "$(grep -c '^#EXTINF:' "$SUPPLEMENT")" -eq 6
+          test "$(grep -c '^https://' "$SUPPLEMENT")" -eq 6
+      - name: Upload the optional playlist and add import instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          gh api "$release_api" > "$tmp/before.json"
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false' "$tmp/before.json" >/dev/null
+          file=$(basename "$SUPPLEMENT")
+          if ! jq -e --arg file "$file" '.assets | any(.name == $file)' "$tmp/before.json" >/dev/null; then
+            gh release upload "$TAG" "$SUPPLEMENT" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$tmp"
+          cmp "$SUPPLEMENT" "$tmp/$file"
+          gh api "$release_api" > "$tmp/current.json"
+          python3 - "$tmp/current.json" "$tmp/update.json" "$file" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          current, output, file = sys.argv[1:]
+          rel = json.loads(Path(current).read_text(encoding="utf-8"))
+          body = rel.get("body") or ""
+          title = "## 新增 6 个公网频道（2026-11-29）"
+          link = next(item["browser_download_url"] for item in rel["assets"] if item["name"] == file)
+          raw = f'https://raw.githubusercontent.com/{os.environ["GITHUB_REPOSITORY"]}/{os.environ["GITHUB_SHA"]}/{os.environ["SUPPLEMENT"]}'
+          if title not in body:
+              section = (
+                  f"{title}\n\n"
+                  "武进生活、吉林都市、吉林生活、吉林影视、吉林乡村、CGTN 法语。"
+                  "添加前已抽查连续更新的直播清单、实际节目画面及音轨。\n\n"
+                  f"[下载 6 个频道的 M3U](<{link}>) · [复制节目单网址](<{raw}>)\n\n"
+                  "已安装 1.6.10 的用户可打开「频道指南 → 设置 → 频道源 → 从网址导入一次」，"
+                  "粘贴节目单网址。也可下载 M3U，把文件里的文字粘贴到「粘贴频道列表」。"
+                  "导入会替换上一份手动导入的主清单，应用内置频道仍可使用。\n\n"
+                  "候选线路取自 [Tvlist-awesome-m3u-m3u8 收录的节目单]"
+                  "(https://github.com/imDazui/Tvlist-awesome-m3u-m3u8)。\n\n"
+              )
+              marker = "## 图标和界面截图"
+              body = body.replace(marker, section + marker, 1) if marker in body else body + "\n\n" + section
+          Path(output).write_text(json.dumps({"body": body}, ensure_ascii=False), encoding="utf-8")
+          PY
+          release_id=$(jq -er '.id' "$tmp/current.json")
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" --input "$tmp/update.json" > "$tmp/result.json"
+          jq -e --arg file "$file" '.body | contains($file)' "$tmp/result.json" >/dev/null
+          jq -e --arg file "$file" '.assets | any(.name == $file and .size == 788)' "$tmp/result.json" >/dev/null
+          jq -r '.html_url' "$tmp/result.json"
