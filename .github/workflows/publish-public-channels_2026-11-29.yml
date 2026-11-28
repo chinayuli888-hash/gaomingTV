@@ -73,6 +73,12 @@ jobs:
               )
               marker = "## 图标和界面截图"
               body = body.replace(marker, section + marker, 1) if marker in body else body + "\n\n" + section
+          tip = ("导入后可在「全部频道」列表末尾找到新增频道。"
+                 "Android 4.4 等旧设备若直接从 GitHub 导入时提示 SSL 握手失败，"
+                 "请下载 M3U 后，把文件内容粘贴到「粘贴频道列表」。")
+          mark = "候选线路取自 [Tvlist-awesome-m3u-m3u8 收录的节目单]"
+          if tip not in body and mark in body:
+              body = body.replace(mark, tip + "\n\n" + mark, 1)
           Path(output).write_text(json.dumps({"body": body}, ensure_ascii=False), encoding="utf-8")
           PY
           release_id=$(jq -er '.id' "$tmp/current.json")
